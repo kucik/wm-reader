@@ -1,0 +1,9 @@
+{
+  "host": "0.0.0.0",
+  "port": 8000,
+  "width": 640,
+  "height": 480,
+  "fps": 10,
+  "crop": null,
+  "lock_file": "/tmp/wm-reader-camera.lock"
+}

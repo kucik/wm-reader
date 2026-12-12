@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -10,18 +11,34 @@ from unittest.mock import MagicMock, patch
 import aim
 
 
-ROOT = Path(__file__).resolve().parent.parent
+EXAMPLE = Path(__file__).resolve().parent.parent / "config.json.example"
 
 
 class ConfigTests(unittest.TestCase):
-    def test_default_configuration_and_overlay(self):
-        config = aim.load_config(ROOT / "config.json")
+    def test_page_without_crop(self):
+        config = aim.load_config(EXAMPLE)
         self.assertEqual(config.host, "0.0.0.0")
-        self.assertIsNone(config.crop)
-        self.assertIn(b"No reading area configured", aim.page(config))
+        self.assertIn(b"No reading area configured", aim.page(replace(config, crop=None)))
+
+    def test_backlight_configuration(self):
+        data = json.loads(EXAMPLE.read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for mode in ("gpio19", "gpio20", "both", "off"):
+                with self.subTest(mode=mode):
+                    path.write_text(json.dumps({**data, "backlight": mode}))
+                    self.assertEqual(aim.load_config(path).backlight, mode)
+            for mode in ("ir", None, [19, 20]):
+                with self.subTest(mode=mode):
+                    path.write_text(json.dumps({**data, "backlight": mode}))
+                    with self.assertRaisesRegex(ValueError, "backlight must be one of"):
+                        aim.load_config(path)
+            del data["backlight"]
+            path.write_text(json.dumps(data))
+            self.assertEqual(aim.load_config(path).backlight, "off")
 
     def test_crop_and_invalid_configuration(self):
-        data = json.loads((ROOT / "config.json").read_text())
+        data = json.loads(EXAMPLE.read_text())
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             data["crop"] = [0.1, 0.3, 0.8, 0.25]
@@ -46,10 +63,40 @@ class ConfigTests(unittest.TestCase):
                 pass
 
 
+def mock_gpio():
+    module = ModuleType("gpiozero")
+    lights = {pin: MagicMock() for pin in (19, 20)}
+    for light in lights.values():
+        light.__enter__.return_value = light
+    module.DigitalOutputDevice = MagicMock(side_effect=lambda pin, **kwargs: lights[pin])
+    return module, lights
+
+
+class BacklightTests(unittest.TestCase):
+    def test_enabled_modes_and_interrupt_cleanup(self):
+        for mode, selected in (("gpio19", (19,)), ("gpio20", (20,)), ("both", (19, 20))):
+            with self.subTest(mode=mode):
+                module, lights = mock_gpio()
+                with patch.dict("sys.modules", {"gpiozero": module}):
+                    with self.assertRaises(KeyboardInterrupt):
+                        with aim.green_backlight(mode):
+                            for pin, light in lights.items():
+                                self.assertEqual(light.on.call_count, int(pin in selected))
+                            raise KeyboardInterrupt
+                for light in lights.values():
+                    light.off.assert_called_once()
+                    light.__exit__.assert_called_once()
+
+    def test_off_does_not_require_gpio(self):
+        with patch.dict("sys.modules", {"gpiozero": None}):
+            with aim.green_backlight("off"):
+                pass
+
+
 class HttpTests(unittest.TestCase):
     def setUp(self):
         self.frames = aim.Frames()
-        config = aim.load_config(ROOT / "config.json")
+        config = aim.load_config(EXAMPLE)
         self.server = aim.PreviewServer(("127.0.0.1", 0), self.frames, config)
         self.thread = threading.Thread(target=self.server.serve_forever)
         self.thread.start()
@@ -106,17 +153,22 @@ class CameraTests(unittest.TestCase):
             "picamera2.encoders": encoder_module,
             "picamera2.outputs": output_module,
         }
+        modules["gpiozero"], lights = mock_gpio()
         with tempfile.TemporaryDirectory() as directory:
-            config = aim.load_config(ROOT / "config.json")
-            config = aim.Config(
-                config.host, config.port, config.width, config.height, config.fps,
-                config.crop, str(Path(directory) / "camera.lock")
+            config = replace(
+                aim.load_config(EXAMPLE),
+                lock_file=str(Path(directory) / "camera.lock"),
+                backlight="both",
             )
             with patch.dict("sys.modules", modules), patch.object(aim, "PreviewServer"):
                 with self.assertRaisesRegex(RuntimeError, "encoder failed"):
                     aim.run(config)
             camera.close.assert_called_once()
             camera.stop_recording.assert_not_called()
+            for light in lights.values():
+                light.on.assert_called_once()
+                light.off.assert_called_once()
+                light.__exit__.assert_called_once()
             with aim.camera_lock(config.lock_file):
                 pass
 
@@ -165,7 +217,7 @@ class CameraTests(unittest.TestCase):
             "picamera2.outputs": output_module,
         }
         with tempfile.TemporaryDirectory() as directory:
-            config = aim.load_config(ROOT / "config.json")
+            config = aim.load_config(EXAMPLE)
             config = aim.Config(
                 config.host, config.port, config.width, config.height, config.fps,
                 config.crop, str(Path(directory) / "camera.lock")

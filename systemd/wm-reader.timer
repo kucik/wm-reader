@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule water meter readings
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target

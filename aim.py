@@ -7,11 +7,36 @@ import html
 import io
 import json
 import logging
+import signal
 import threading
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+
+BACKLIGHT_PINS = {"off": (), "gpio19": (19,), "gpio20": (20,), "both": (19, 20)}
+
+
+@dataclass(frozen=True)
+class MQTT:
+    enabled: bool
+    host: str
+    port: int
+    topic: str
+    username: str
+    password: str = field(repr=False)
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool or type(self.port) is not int or not 1 <= self.port <= 65535:
+            raise ValueError("Invalid MQTT enabled flag or port")
+        for value in (self.host, self.topic, self.username, self.password):
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError("Invalid MQTT string setting")
+        if (self.enabled and not self.host.strip()) or not self.topic.strip() or any(c in self.topic for c in "+#"):
+            raise ValueError("Invalid MQTT host or publish topic")
+        if self.enabled and not (self.username.strip() and self.password):
+            raise ValueError("MQTT requires username and password when enabled")
 
 
 @dataclass(frozen=True)
@@ -23,6 +48,8 @@ class Config:
     fps: int
     crop: tuple[float, float, float, float] | None
     lock_file: str
+    backlight: str = "off"
+    mqtt: MQTT | None = None
 
 
 def parse_crop(crop):
@@ -46,8 +73,11 @@ def load_config(path: Path) -> Config:
     if not isinstance(data, dict):
         raise ValueError("configuration must be a JSON object")
     expected = {"host", "port", "width", "height", "fps", "crop", "lock_file"}
-    if set(data) != expected:
-        raise ValueError(f"configuration must contain exactly: {', '.join(sorted(expected))}")
+    if set(data) - {"backlight", "mqtt"} != expected:
+        raise ValueError(
+            f"configuration must contain: {', '.join(sorted(expected))}; "
+            "backlight and mqtt are optional"
+        )
 
     for key in ("host", "lock_file"):
         if not isinstance(data[key], str) or not data[key].strip():
@@ -57,7 +87,14 @@ def load_config(path: Path) -> Config:
             raise ValueError(f"{key} must be a positive integer")
     if data["port"] > 65535:
         raise ValueError("port must be at most 65535")
+    backlight = data.get("backlight", "off")
+    if not isinstance(backlight, str) or backlight not in BACKLIGHT_PINS:
+        raise ValueError(f"backlight must be one of: {', '.join(BACKLIGHT_PINS)}")
 
+    try:
+        mqtt = MQTT(**data["mqtt"]) if "mqtt" in data else None
+    except TypeError as exc:
+        raise ValueError("Invalid MQTT configuration fields") from exc
     return Config(
         host=data["host"],
         port=data["port"],
@@ -66,6 +103,8 @@ def load_config(path: Path) -> Config:
         fps=data["fps"],
         crop=parse_crop(data["crop"]),
         lock_file=data["lock_file"],
+        backlight=backlight,
+        mqtt=mqtt,
     )
 
 
@@ -80,6 +119,31 @@ def camera_lock(path: str):
             yield
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+@contextmanager
+def green_backlight(mode: str):
+    selected = BACKLIGHT_PINS[mode]
+    if not selected:
+        yield
+        return
+
+    try:
+        from gpiozero import DigitalOutputDevice
+    except ImportError as exc:
+        raise RuntimeError(
+            "GPIO Zero is unavailable; install the Raspberry Pi OS python3-gpiozero package"
+        ) from exc
+
+    with ExitStack() as stack:
+        lights = {}
+        for pin in BACKLIGHT_PINS["both"]:
+            light = stack.enter_context(DigitalOutputDevice(pin, initial_value=False))
+            stack.callback(light.off)
+            lights[pin] = light
+        for pin in selected:
+            lights[pin].on()
+        yield
 
 
 class Frames(io.BufferedIOBase):
@@ -188,7 +252,10 @@ def run(config: Config):
 
     frames = Frames()
     with camera_lock(config.lock_file):
-        with PreviewServer((config.host, config.port), frames, config) as server:
+        with (
+            PreviewServer((config.host, config.port), frames, config) as server,
+            green_backlight(config.backlight),
+        ):
             camera = Picamera2()
             recording = False
             try:
@@ -230,5 +297,10 @@ def main():
     return 0
 
 
+def handle_sigterm(_signum, _frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, handle_sigterm)
     raise SystemExit(main())

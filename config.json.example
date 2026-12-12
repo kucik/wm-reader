@@ -5,5 +5,14 @@
   "height": 480,
   "fps": 10,
   "crop": null,
-  "lock_file": "/tmp/wm-reader-camera.lock"
+  "lock_file": "/tmp/wm-reader-camera.lock",
+  "backlight": "off",
+  "mqtt": {
+    "enabled": false,
+    "host": "",
+    "port": 1883,
+    "topic": "wm-reader/litres",
+    "username": "",
+    "password": ""
+  }
 }

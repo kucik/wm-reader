@@ -2,8 +2,8 @@
 
 ## Goal
 
-Read a mechanical water meter with a Pimoroni OV5647 5 MP camera connected to
-a Raspberry Pi 3B and publish reliable readings to an MQTT broker. Provide a
+Read a mechanical water meter with a Raspberry Pi camera and publish
+reliable readings to an MQTT broker. Provide a
 separate web viewer to help aim and focus the camera.
 
 ## Overview
@@ -26,7 +26,7 @@ Picamera2 from the OS packages so its camera libraries are compatible.
 - Bind the web server to `0.0.0.0` by default, with a configurable address and
   port. Open it using the Pi's network address from another computer.
 - Stream a low-resolution MJPEG preview and show the configured reading area
-  as an overlay. Keep the stream lightweight enough for the Pi 3B.
+  as an overlay. Keep the stream lightweight enough for the target device.
 - Use a shared camera lock to prevent the viewer and reader from accessing the
   camera simultaneously. Pause the reader timer and wait for any active read
   to finish before starting the viewer; resume the timer afterwards.

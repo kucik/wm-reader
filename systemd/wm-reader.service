@@ -3,7 +3,8 @@ Description=Read water meter under three backlights
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/wm-reader
+User=wm-reader
+WorkingDirectory=/opt/wm-reader
 ExecStart=/usr/bin/python3 reader.py
 TimeoutStartSec=120
 Environment=OMP_THREAD_LIMIT=1

@@ -223,3 +223,5 @@ __marimo__/
 .streamlit/secrets.toml
 
 config.json
+last-reading.json
+last-reading.json.lock
